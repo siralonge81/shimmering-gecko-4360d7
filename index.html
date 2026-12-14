@@ -839,7 +839,7 @@
     <h2>Buy CinePay credits</h2>
     <p>Every generation — image, video, voice, or music — spends credits. Buy what you need, or subscribe monthly for a standing allowance. No surprise charges: you'll always see the credit cost before you generate.</p>
   </div>
-  <p class="credit-disclaimer" id="creditDisclaimer">No payment processor is connected to this build. These buttons add credits to your account immediately and take no money — the ledger records them as unpaid demo top-ups.</p>
+  <p class="credit-disclaimer" id="creditDisclaimer">Payments are processed securely by Stripe. Credits are added to your account after payment is confirmed.</p>
   <div class="credit-grid">
     <div class="credit-card">
       <h3>Starter</h3>
@@ -850,7 +850,7 @@
         <li>Unlimited script drafts</li>
         <li>Standard render queue</li>
       </ul>
-      <button class="btn pack-btn" data-pack="starter" style="width:100%;">Add 500 credits</button>
+      <button class="btn pack-btn" data-pack="starter" style="width:100%;">Buy 500 credits</button>
       <p class="pack-note"></p>
     </div>
     <div class="credit-card featured">
@@ -863,7 +863,7 @@
         <li>Priority render queue</li>
         <li>Submit films for monetization</li>
       </ul>
-      <button class="btn btn-solid pack-btn" data-pack="creator" style="width:100%;">Add 1,500 credits</button>
+      <button class="btn btn-solid pack-btn" data-pack="creator" style="width:100%;">Buy 1,500 credits</button>
       <p class="pack-note"></p>
     </div>
     <div class="credit-card">
@@ -875,7 +875,7 @@
         <li>Highest-priority render queue</li>
         <li>Reduced revenue-share fee on payouts</li>
       </ul>
-      <button class="btn pack-btn" data-pack="studio" style="width:100%;">Add 5,000 credits</button>
+      <button class="btn pack-btn" data-pack="studio" style="width:100%;">Buy 5,000 credits</button>
       <p class="pack-note"></p>
     </div>
   </div>
@@ -883,7 +883,7 @@
 
 <footer>
   <span>CinePay — prototype build</span>
-  <span>Accounts, credits, votes, stories, and stills are live. Sample marketplace cards appear only until real films are published; no payment processor is connected.</span>
+  <span>Accounts, credits, votes, stories, and stills are live. Sample marketplace cards appear only until real films are published. Credit purchases are processed by Stripe.</span>
 </footer>
 
 <div class="workspace" id="workspace">
@@ -1136,11 +1136,11 @@
 
   function updateCreditDisclaimer(paymentsConfigured){
     const disclaimer = $('#creditDisclaimer');
-    if (!disclaimer) return;
+    if (!disclaimer || disclaimer.dataset.pinned) return;
     if (paymentsConfigured){
       disclaimer.textContent = 'Payments are processed by Stripe. Credits are added to your account after payment is confirmed.';
     } else {
-      disclaimer.textContent = 'No payment processor is connected to this build. These buttons add credits to your account immediately and take no money — the ledger records them as unpaid demo top-ups.';
+      disclaimer.textContent = 'Credit purchases are temporarily unavailable. Please check back soon.';
     }
   }
 
@@ -2227,8 +2227,7 @@
         window.location.href = data.url;
         return;
       }
-      setBalance(data.balance);
-      note.textContent = `${money(data.credits)} credits added. ${data.notice}`;
+      note.textContent = 'Could not start checkout. Please try again.';
     } catch (error) {
       note.textContent = error.message;
     } finally {
@@ -2245,6 +2244,32 @@
       card.style.display = (genre === 'all' || tags.includes(genre)) ? '' : 'none';
     });
   }));
+
+  // Returning from Stripe Checkout: credits arrive via the webhook, so refresh
+  // the balance a few times while it lands, then tidy the URL.
+  (function handleCheckoutReturn(){
+    const params = new URLSearchParams(window.location.search);
+    const status = params.get('credits');
+    if (!status) return;
+    const disclaimer = $('#creditDisclaimer');
+    if (disclaimer) disclaimer.dataset.pinned = '1';
+    if (status === 'paid'){
+      if (disclaimer) disclaimer.textContent = 'Payment received — your credits are being added to your account.';
+      let tries = 0;
+      const timer = setInterval(() => {
+        tries += 1;
+        refreshSession();
+        if (tries >= 5) clearInterval(timer);
+      }, 2000);
+    } else if (status === 'cancelled' && disclaimer){
+      disclaimer.textContent = 'Checkout was cancelled. No payment was taken.';
+    }
+    $('#creditsSection')?.scrollIntoView({ behavior: 'smooth' });
+    params.delete('credits');
+    params.delete('pack');
+    const query = params.toString();
+    history.replaceState(null, '', window.location.pathname + (query ? `?${query}` : '') + window.location.hash);
+  })();
 
   renderRecents();
   renderControls();
