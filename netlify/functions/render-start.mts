@@ -5,6 +5,7 @@ import { renderJobs } from '../../db/schema.js'
 import { currentUser, unauthorized } from '../lib/auth.mts'
 import { CREDIT_COSTS, InsufficientCreditsError, grant, spend } from '../lib/credits.mts'
 import { loadProject } from '../lib/projects.mts'
+import { reapIfStale } from '../lib/renders.mts'
 import { activeProvider } from '../lib/video.mts'
 import { checkRateLimit, sweepRateBuckets } from '../lib/rate-limit.mts'
 
@@ -62,8 +63,8 @@ export default async (req: Request, context: Context) => {
   }
 
   // One open job per shot, so a double click cannot pay twice.
-  const [existing] = await db
-    .select({ id: renderJobs.id, status: renderJobs.status })
+  const [openJob] = await db
+    .select({ id: renderJobs.id, status: renderJobs.status, updatedAt: renderJobs.updatedAt })
     .from(renderJobs)
     .where(
       and(
@@ -73,6 +74,9 @@ export default async (req: Request, context: Context) => {
       ),
     )
     .limit(1)
+
+  // A dead worker must not block retries forever: close it (and refund) first.
+  const existing = openJob && !(await reapIfStale(openJob)) ? openJob : undefined
 
   if (existing) {
     return Response.json({ jobId: existing.id, status: existing.status, reused: true })

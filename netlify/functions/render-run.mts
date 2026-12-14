@@ -74,6 +74,9 @@ export default async (req: Request) => {
         .limit(1)
       if (current && current.status !== 'running' && current.status !== 'queued') return
 
+      // Heartbeat: lets the stale-job reaper tell a live worker from a dead one.
+      await db.update(renderJobs).set({ updatedAt: sql`now()` }).where(eq(renderJobs.id, jobId))
+
       const poll = await pollRender(provider, started.providerJobId)
 
       if (poll.status === 'succeeded' && poll.videoUrl) {
