@@ -39,6 +39,27 @@ export async function finishJob(jobId: string, patch: TerminalPatch): Promise<bo
   return true
 }
 
+/**
+ * A background function that dies (deploy, crash, platform timeout) leaves its
+ * job 'running' forever, and the one-open-job-per-shot index then blocks every
+ * retry. The worker refreshes updated_at on every poll, so a job untouched for
+ * longer than a background function can live is dead: close it and refund.
+ */
+export const STALE_JOB_MS = 16 * 60 * 1000
+
+export async function reapIfStale(job: {
+  id: string
+  status: string
+  updatedAt: Date
+}): Promise<boolean> {
+  if (job.status !== 'queued' && job.status !== 'running') return false
+  if (Date.now() - job.updatedAt.getTime() < STALE_JOB_MS) return false
+  return finishJob(job.id, {
+    status: 'failed',
+    error: 'The render stopped responding and was cancelled.',
+  })
+}
+
 /** Pulls the provider's output into Blobs and closes the job out. */
 export async function storeClipAndFinish(
   jobId: string,

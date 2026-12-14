@@ -90,6 +90,14 @@ export async function loadProject(projectId: string): Promise<LoadedProject | nu
     if (job.shotNumber != null && !latestJob.has(job.shotNumber)) latestJob.set(job.shotNumber, job)
   }
 
+  // A failed retry must not hide a clip that already rendered successfully.
+  const latestClip = new Map<number, string>()
+  for (const job of jobRows) {
+    if (job.shotNumber != null && job.clipKey && !latestClip.has(job.shotNumber)) {
+      latestClip.set(job.shotNumber, job.clipKey)
+    }
+  }
+
   return {
     id: row.id,
     createdAt: row.createdAt.toISOString(),
@@ -120,7 +128,7 @@ export async function loadProject(projectId: string): Promise<LoadedProject | nu
         mood: shot.mood,
         durationSeconds: shot.durationSeconds,
         frameKey: shot.frameKey,
-        clipKey: job?.clipKey ?? null,
+        clipKey: latestClip.get(shot.number) ?? null,
         renderStatus: job?.status ?? null,
         renderJobId: job?.id ?? null,
       }

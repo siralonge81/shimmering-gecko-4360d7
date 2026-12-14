@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '../../db/index.js'
 import { renderJobs } from '../../db/schema.js'
 import { finishJob, storeClipAndFinish } from '../lib/renders.mts'
+import { pollRender, type VideoProvider } from '../lib/video.mts'
 
 /**
  * Providers call this when a render completes, which usually beats the poll
@@ -10,7 +11,7 @@ import { finishJob, storeClipAndFinish } from '../lib/renders.mts'
  * so a webhook arriving after the poller already finished is harmless.
  */
 export default async (req: Request) => {
-  let payload: { id?: string; request_id?: string; status?: string; output?: unknown; error?: unknown }
+  let payload: { id?: string; request_id?: string }
   try {
     payload = await req.json()
   } catch {
@@ -33,29 +34,27 @@ export default async (req: Request) => {
     return new Response('No matching job.', { status: 202 })
   }
 
-  const status = String(payload.status ?? '').toLowerCase()
-  const output = Array.isArray(payload.output) ? payload.output[0] : payload.output
-  const videoUrl =
-    typeof output === 'string'
-      ? output
-      : typeof (output as { url?: string })?.url === 'string'
-        ? (output as { url: string }).url
-        : ''
+  // The endpoint is public, so nothing in the payload is trusted: not the
+  // status and certainly not a video URL. Ask the provider directly instead.
+  const provider = (job.provider ?? 'replicate') as VideoProvider
+  const poll = await pollRender(provider, providerJobId)
 
-  if ((status === 'succeeded' || status === 'completed' || status === 'ok') && videoUrl) {
-    await storeClipAndFinish(job.id, job.projectId, job.shotNumber ?? 1, videoUrl)
-    return new Response('Stored.', { status: 200 })
+  try {
+    if (poll.status === 'succeeded' && poll.videoUrl) {
+      await storeClipAndFinish(job.id, job.projectId, job.shotNumber ?? 1, poll.videoUrl)
+      return new Response('Stored.', { status: 200 })
+    }
+
+    if (poll.status === 'failed') {
+      await finishJob(job.id, { status: 'failed', error: poll.error ?? 'The provider reported a failure.' })
+      return new Response('Recorded.', { status: 200 })
+    }
+  } catch (error) {
+    // Leave the job open: the poll loop will retry the download.
+    console.error(`render-webhook failed for job ${job.id}:`, error)
+    return new Response('Retry later.', { status: 500 })
   }
 
-  if (status === 'failed' || status === 'canceled' || status === 'error') {
-    await finishJob(job.id, {
-      status: 'failed',
-      error: typeof payload.error === 'string' ? payload.error : 'The provider reported a failure.',
-    })
-    return new Response('Recorded.', { status: 200 })
-  }
-
-  // Any other state is progress — the poll loop keeps watching.
   return new Response('Ignored.', { status: 202 })
 }
 

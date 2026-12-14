@@ -11,6 +11,20 @@ export type VideoProvider = 'replicate' | 'fal'
 
 export type RenderStart = { provider: VideoProvider; providerJobId: string }
 
+/**
+ * Both default image-to-video models only accept 5 or 10 second clips; any other
+ * value is rejected by the provider. Snap the storyboard's duration to the
+ * nearest supported length.
+ */
+export function supportedSeconds(seconds: number): 5 | 10 {
+  return seconds >= 8 ? 10 : 5
+}
+
+/** 429 and 5xx from a status check are the provider's problem, not a failed render. */
+function isTransient(status: number): boolean {
+  return status === 429 || status >= 500
+}
+
 export type RenderPoll = {
   status: 'running' | 'succeeded' | 'failed'
   videoUrl?: string
@@ -48,7 +62,7 @@ async function startReplicate(request: RenderRequest): Promise<RenderStart> {
         input: {
           image: request.imageUrl,
           prompt: request.prompt,
-          duration: request.seconds,
+          duration: supportedSeconds(request.seconds),
         },
         ...(request.webhookUrl
           ? { webhook: request.webhookUrl, webhook_events_filter: ['completed'] }
@@ -73,7 +87,9 @@ async function pollReplicate(providerJobId: string): Promise<RenderPoll> {
   })
 
   if (!response.ok) {
-    return { status: 'failed', error: `Replicate status check failed (${response.status}).` }
+    return isTransient(response.status)
+      ? { status: 'running' }
+      : { status: 'failed', error: `Replicate status check failed (${response.status}).` }
   }
 
   const body = (await response.json()) as {
@@ -106,7 +122,7 @@ async function startFal(request: RenderRequest): Promise<RenderStart> {
     body: JSON.stringify({
       image_url: request.imageUrl,
       prompt: request.prompt,
-      duration: String(request.seconds),
+      duration: String(supportedSeconds(request.seconds)),
       ...(request.webhookUrl ? { webhook_url: request.webhookUrl } : {}),
     }),
   })
@@ -127,7 +143,9 @@ async function pollFal(providerJobId: string): Promise<RenderPoll> {
   })
 
   if (!status.ok) {
-    return { status: 'failed', error: `fal status check failed (${status.status}).` }
+    return isTransient(status.status)
+      ? { status: 'running' }
+      : { status: 'failed', error: `fal status check failed (${status.status}).` }
   }
 
   const state = (await status.json()) as { status?: string }
@@ -142,7 +160,9 @@ async function pollFal(providerJobId: string): Promise<RenderPoll> {
   })
 
   if (!result.ok) {
-    return { status: 'failed', error: `fal result fetch failed (${result.status}).` }
+    return isTransient(result.status)
+      ? { status: 'running' }
+      : { status: 'failed', error: `fal result fetch failed (${result.status}).` }
   }
 
   const body = (await result.json()) as { video?: { url?: string } }
@@ -162,7 +182,13 @@ export async function pollRender(
   provider: VideoProvider,
   providerJobId: string,
 ): Promise<RenderPoll> {
-  return provider === 'replicate' ? pollReplicate(providerJobId) : pollFal(providerJobId)
+  try {
+    return provider === 'replicate' ? await pollReplicate(providerJobId) : await pollFal(providerJobId)
+  } catch (error) {
+    // A dropped connection mid-poll is not a failed render; try again next tick.
+    console.warn(`pollRender network error for ${providerJobId}:`, error)
+    return { status: 'running' }
+  }
 }
 
 /** Providers hand back a URL; the bytes belong in Blobs alongside the stills. */
