@@ -1,7 +1,6 @@
 import type { Config, Context } from '@netlify/functions'
 import Stripe from 'stripe'
 import { currentUser, unauthorized } from '../lib/auth.mts'
-import { balanceFor, grant } from '../lib/credits.mts'
 
 /** Server-side so the amount granted can never be set by the client. */
 const PACKS = {
@@ -23,9 +22,8 @@ function stripeClient(): Stripe | null {
  * the browser to Stripe. Credits are granted only when Stripe confirms payment
  * through the webhook, never here.
  *
- * Without Stripe, the endpoint keeps its demo behaviour: it grants the credits
- * immediately and records the entry as an unpaid demo top-up, so the ledger
- * stays honest and the page works end to end without a processor.
+ * Without Stripe configured, the endpoint refuses: credits are never granted
+ * without a confirmed payment.
  */
 export default async (req: Request, context: Context) => {
   const user = await currentUser()
@@ -86,23 +84,11 @@ export default async (req: Request, context: Context) => {
     }
   }
 
-  // Demo path: no processor connected. Grant now and label it honestly.
-  const balance = await grant(
-    user.id,
-    pack.credits,
-    'topup',
-    `${pack.label} — unpaid demo top-up, no payment processor connected`,
-    packId,
+  // No processor configured: refuse rather than hand out unpaid credits.
+  return Response.json(
+    { error: 'Payments are not available yet. Please try again later.' },
+    { status: 503 },
   )
-
-  return Response.json({
-    pack: packId,
-    credits: pack.credits,
-    price: pack.display,
-    balance,
-    paid: false,
-    notice: 'No payment was taken. This build has no payment processor connected.',
-  })
 }
 
 export const config: Config = {
